@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+dist/
+*.class
+*.jar
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/
+
+# Logs & temporary exports
+*.log
+*.chls
+*.chlsj
+*.har
+*.pem
+*.p12
+__pycache__/
+*.pyc
