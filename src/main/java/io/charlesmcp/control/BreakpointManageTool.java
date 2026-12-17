@@ -11,7 +11,10 @@ import io.charlesmcp.reflect.ReflectUtil;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,9 +63,13 @@ public class BreakpointManageTool implements McpTool {
                 .bool("response", "Break on response (default false)")
                 .integer("timeout_seconds", "AI breakpoint auto-resume timeout in seconds (5-3600)")
                 .str("pause_id", "Paused item ID from list_paused (for resume/modify/abort)")
+                .str("url", "Modified request URL (for modify on request phase)")
+                .str("path", "Modified request path/query (for modify on request phase)")
                 .integer("status_code", "Modified HTTP response status code (for modify)")
                 .obj("headers", "Modified headers map {name: value} (for modify)")
+                .arr("remove_headers", "Header names to remove (for modify)", "string")
                 .str("body", "Modified UTF-8 body string (for modify)")
+                .str("body_base64", "Modified raw binary body as Base64 string (takes precedence over body)")
                 .bool("save", "Persist changes via saveConfig() (default false)")
                 .required("action")
                 .build();
@@ -179,8 +186,11 @@ public class BreakpointManageTool implements McpTool {
             case "modify": {
                 String id = ControlSupport.requireString(args, "pause_id");
                 String method = JsonRpcModels.optString(args, "method", null);
+                String url = JsonRpcModels.optString(args, "url", null);
+                String path = JsonRpcModels.optString(args, "path", null);
                 Integer statusCode = ControlSupport.optIntObj(args, "status_code");
                 String body = JsonRpcModels.optString(args, "body", null);
+                String bodyBase64 = JsonRpcModels.optString(args, "body_base64", null);
                 Map<String, String> headers = null;
                 JsonObject hObj = JsonRpcModels.optObject(args, "headers");
                 if (hObj != null) {
@@ -191,8 +201,11 @@ public class BreakpointManageTool implements McpTool {
                         }
                     }
                 }
+                String[] rmArr = ControlSupport.parseStringArray(args, "remove_headers");
+                List<String> removeHeaders = rmArr != null ? Arrays.asList(rmArr) : null;
                 AiBreakpointQueue.Decision decision = new AiBreakpointQueue.Decision(
-                        AiBreakpointQueue.DecisionType.MODIFY, method, null, statusCode, headers, body);
+                        AiBreakpointQueue.DecisionType.MODIFY, method, url, path, statusCode,
+                        headers, removeHeaders, body, bodyBase64);
                 boolean ok = queue.complete(id, decision);
                 return ok ? ControlSupport.ok("Modified and resumed " + id)
                         : ControlSupport.error("Paused item not found or already completed: " + id);
@@ -260,6 +273,8 @@ public class BreakpointManageTool implements McpTool {
                 if (matchesBreakpointRule(event, true)) {
                     ReflectUtil.invoke(event, "setAttribute", ATTR_MATCH_REQ, Boolean.TRUE);
                     ReflectUtil.invoke(event, "setBufferRequestBody");
+                    System.err.println("[CharlesMCP] AI breakpoint matched request: "
+                            + ReflectUtil.invoke(event, "getMethod") + " " + ReflectUtil.invoke(event, "toURL"));
                 }
                 if (matchesBreakpointRule(event, false)) {
                     ReflectUtil.invoke(event, "setAttribute", ATTR_MATCH_RESP, Boolean.TRUE);
@@ -294,8 +309,10 @@ public class BreakpointManageTool implements McpTool {
             Class<?> locClass = handles.requireCharlesClass("com.xk72.common.net.Location");
 
             String evHost = strOrEmpty(ReflectUtil.invoke(event, "getHost"));
-            String evPort = strOrEmpty(ReflectUtil.invoke(event, "getPort"));
+            Object portObj = ReflectUtil.tryInvokeAny(event, "getPortOrDefault", "getPort");
+            String evPort = strOrEmpty(portObj);
             String evPath = strOrEmpty(ReflectUtil.invoke(event, "getPath"));
+            String evFile = strOrEmpty(ReflectUtil.tryInvokeAny(event, "getFile"));
             String evMethod = strOrEmpty(ReflectUtil.invoke(event, "getMethod"));
 
             for (Object bp : rules) {
@@ -314,12 +331,18 @@ public class BreakpointManageTool implements McpTool {
                     String p = strOrEmpty(ReflectUtil.invoke(loc, "getPort"));
                     String path = strOrEmpty(ReflectUtil.invoke(loc, "getPath"));
                     if (!wildcardMatch(h, evHost)) continue;
-                    if (!wildcardMatch(p, evPort)) continue;
-                    if (!wildcardMatch(path, evPath)) continue;
+                    if (!p.isEmpty() && !"*".equals(p) && !"-1".equals(p) && !"0".equals(p) && !wildcardMatch(p, evPort)) continue;
+                    if (!path.isEmpty() && !"*".equals(path)) {
+                        String normPat = path.startsWith("/") ? path : "/" + path;
+                        String normEvPath = evPath.startsWith("/") ? evPath : "/" + evPath;
+                        String normEvFile = evFile.startsWith("/") ? evFile : "/" + evFile;
+                        if (!wildcardMatch(normPat, normEvPath) && !wildcardMatch(normPat, normEvFile)) continue;
+                    }
                 }
                 return true;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            System.err.println("[CharlesMCP] Breakpoint match error: " + t);
         }
         return false;
     }
@@ -357,6 +380,16 @@ public class BreakpointManageTool implements McpTool {
             throw new RuntimeException("Aborted by AI breakpoint");
         }
         if (decision.type == AiBreakpointQueue.DecisionType.MODIFY) {
+            if (isReq && (decision.method != null || decision.url != null || decision.path != null)) {
+                applyRequestLineModification(event, fields, decision);
+            }
+            if (fields != null && decision.removeHeaders != null) {
+                for (String headerName : decision.removeHeaders) {
+                    if (headerName != null && !headerName.trim().isEmpty()) {
+                        ReflectUtil.invokeExact(fields, "removeField", new Class<?>[]{String.class}, headerName.trim());
+                    }
+                }
+            }
             if (fields != null && decision.headers != null) {
                 for (Map.Entry<String, String> e : decision.headers.entrySet()) {
                     ReflectUtil.invokeExact(fields, "setField", new Class<?>[]{String.class, String.class}, e.getKey(), e.getValue());
@@ -367,8 +400,13 @@ public class BreakpointManageTool implements McpTool {
                 ReflectUtil.invokeExact(fields, "setResponseStatus", new Class<?>[]{int.class, String.class},
                         decision.statusCode, "Modified");
             }
-            if (decision.body != null) {
-                byte[] newBytes = decision.body.getBytes(StandardCharsets.UTF_8);
+            byte[] newBytes = null;
+            if (decision.bodyBase64 != null) {
+                newBytes = Base64.getDecoder().decode(decision.bodyBase64);
+            } else if (decision.body != null) {
+                newBytes = decision.body.getBytes(StandardCharsets.UTF_8);
+            }
+            if (newBytes != null) {
                 ReflectUtil.invokeExact(event, "setReceivingBuffer", new Class<?>[]{byte[].class}, (Object) newBytes);
                 ReflectUtil.invokeExact(event, "setReceivingBufferLength", new Class<?>[]{int.class}, newBytes.length);
                 if (fields != null) {
@@ -376,6 +414,51 @@ public class BreakpointManageTool implements McpTool {
                             "Content-Length", String.valueOf(newBytes.length));
                 }
             }
+        }
+    }
+
+    private void applyRequestLineModification(Object event, Object fields, AiBreakpointQueue.Decision decision) {
+        try {
+            String newMethod = decision.method != null ? decision.method.toUpperCase()
+                    : strOrEmpty(ReflectUtil.invoke(event, "getMethod"));
+            String newProtocol = strOrEmpty(ReflectUtil.invoke(event, "getProtocol"));
+            String newHost = strOrEmpty(ReflectUtil.invoke(event, "getHost"));
+            int newPort = ((Number) ReflectUtil.invoke(event, "getPort")).intValue();
+            String newFile = strOrEmpty(ReflectUtil.invoke(event, "getFile"));
+
+            if (decision.url != null && !decision.url.trim().isEmpty()) {
+                URI uri = URI.create(decision.url.trim());
+                if (uri.getScheme() != null) newProtocol = uri.getScheme();
+                if (uri.getHost() != null) newHost = uri.getHost();
+                if (uri.getPort() > 0) newPort = uri.getPort();
+                else if ("https".equalsIgnoreCase(newProtocol)) newPort = 443;
+                else if ("http".equalsIgnoreCase(newProtocol)) newPort = 80;
+                String rawPath = uri.getRawPath();
+                if (rawPath == null || rawPath.isEmpty()) rawPath = "/";
+                newFile = uri.getRawQuery() != null ? rawPath + "?" + uri.getRawQuery() : rawPath;
+            }
+            if (decision.path != null && !decision.path.trim().isEmpty()) {
+                newFile = decision.path.trim();
+            }
+
+            if (decision.method != null && ReflectUtil.hasMethod(event.getClass(), "setMethod", String.class)) {
+                ReflectUtil.invokeExact(event, "setMethod", new Class<?>[]{String.class}, newMethod);
+            }
+            if (fields != null && ReflectUtil.hasMethod(fields.getClass(), "setRequestFields",
+                    String.class, String.class, String.class, int.class, String.class, String.class, boolean.class)) {
+                String version = "HTTP/1.1";
+                if (ReflectUtil.hasMethod(fields.getClass(), "getRequestProtocolVersion")) {
+                    Object v = ReflectUtil.invoke(fields, "getRequestProtocolVersion");
+                    if (v != null && !String.valueOf(v).isEmpty()) version = String.valueOf(v);
+                }
+                ReflectUtil.invokeExact(fields, "setRequestFields",
+                        new Class<?>[]{String.class, String.class, String.class, int.class, String.class, String.class, boolean.class},
+                        newMethod, newProtocol, newHost, newPort, newFile, version, false);
+            } else if (fields != null && ReflectUtil.hasMethod(fields.getClass(), "setFirstLine", String.class)) {
+                ReflectUtil.invokeExact(fields, "setFirstLine", new Class<?>[]{String.class},
+                        newMethod + " " + newFile + " HTTP/1.1");
+            }
+        } catch (Throwable ignored) {
         }
     }
 

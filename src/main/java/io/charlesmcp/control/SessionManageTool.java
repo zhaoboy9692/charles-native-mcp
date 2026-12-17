@@ -1,6 +1,7 @@
 package io.charlesmcp.control;
 
 import com.google.gson.JsonObject;
+import io.charlesmcp.agent.CharlesBridgeBootstrap;
 import io.charlesmcp.mcp.JsonRpcModels;
 import io.charlesmcp.mcp.McpTool;
 import io.charlesmcp.reflect.CharlesHandles;
@@ -83,9 +84,27 @@ public class SessionManageTool implements McpTool {
                 if (startRec && opened != null) {
                     handles.setRecordingSession(opened);
                 }
+                Object sessionForImport = opened != null ? opened : handles.getRecordingSession();
+                int importedCount = 0;
+                String importError = null;
+                if (sessionForImport != null) {
+                    try {
+                        importedCount = CharlesBridgeBootstrap.getInstance()
+                                .getTrafficStore()
+                                .importFromCharlesSession(sessionForImport);
+                    } catch (Throwable t) {
+                        importError = t.getClass().getSimpleName() + ": " + t.getMessage();
+                        System.err.println("[CharlesMCP] importFromCharlesSession failed: " + t);
+                    }
+                }
                 JsonObject info = buildSessionInfo();
                 info.addProperty("openedFile", f.getAbsolutePath());
-                return ControlSupport.ok("Opened session file: " + f.getName(), info);
+                info.addProperty("importedTransactions", importedCount);
+                if (importError != null) {
+                    info.addProperty("importError", importError);
+                }
+                return ControlSupport.ok("Opened session file: " + f.getName()
+                        + " (imported " + importedCount + " transactions to TrafficStore)", info);
             }
 
             case "save": {

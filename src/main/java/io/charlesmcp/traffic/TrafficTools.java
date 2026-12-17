@@ -80,7 +80,7 @@ public final class TrafficTools {
 
         @Override
         public String description() {
-            return "Get full detail of a captured traffic record by id: headers, decoded request/response bodies (with truncation & offset), WebSocket frames, and Raw TCP/SOCKS byte chunks.";
+            return "Get full detail of a captured traffic record by id: headers, HTTP/2 & TLS & timing metadata, decoded request/response bodies (with truncation & offset), WebSocket frames, Raw TCP/SOCKS byte chunks, and optional runnable cURL export.";
         }
 
         @Override
@@ -93,6 +93,7 @@ public final class TrafficTools {
                     .bool("include_frames", "Include WebSocket frames / TCP chunks (default true)")
                     .integer("frame_offset", "Offset for WebSocket frames or TCP chunks (default 0)")
                     .integer("frame_limit", "Max WebSocket frames or TCP chunks to return (default 50)")
+                    .bool("include_curl", "Include a ready-to-run cURL command for this request (default false)")
                     .required("id")
                     .build();
         }
@@ -113,7 +114,12 @@ public final class TrafficTools {
             boolean includeFrames = JsonRpcModels.optBool(args, "include_frames", true);
             int frameOffset = JsonRpcModels.optInt(args, "frame_offset", 0);
             int frameLimit = JsonRpcModels.optInt(args, "frame_limit", 50);
-            return rec.toDetailJson(includeBodies, maxBodyChars, bodyOffset, includeFrames, frameOffset, frameLimit);
+            boolean includeCurl = JsonRpcModels.optBool(args, "include_curl", false);
+            JsonObject detail = rec.toDetailJson(includeBodies, maxBodyChars, bodyOffset, includeFrames, frameOffset, frameLimit);
+            if (includeCurl) {
+                detail.addProperty("curl", rec.toCurlCommand());
+            }
+            return detail;
         }
     }
 

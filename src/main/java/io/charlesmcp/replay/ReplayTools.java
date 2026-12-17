@@ -160,7 +160,7 @@ public final class ReplayTools {
 
         @Override
         public String description() {
-            return "Replay a previously captured traffic record (HTTP/HTTPS, WebSocket, or Raw TCP) by its id, with optional overrides and repeat count.";
+            return "Replay a previously captured traffic record (HTTP/HTTPS, WebSocket, or Raw TCP) by its id. Supports Repeat Advanced: overrides, count up to 200, concurrency (1..50), delay_ms, and latency/status statistics (avg/P50/P95/max).";
         }
 
         @Override
@@ -172,7 +172,9 @@ public final class ReplayTools {
                     .obj("override_headers", "Optional headers to add/override")
                     .str("override_body", "Optional UTF-8 body override")
                     .str("override_body_base64", "Optional Base64 body override")
-                    .integer("count", "Number of times to repeat (default 1, max 20)")
+                    .integer("count", "Number of times to repeat (default 1, max 200)")
+                    .integer("concurrency", "Concurrent worker threads for Repeat Advanced (default 1, max 50)")
+                    .integer("delay_ms", "Optional delay in ms between iterations per worker (default 0)")
                     .bool("via_charles", "Route replay through Charles proxy (default true)")
                     .integer("proxy_port", "Override Charles proxy port")
                     .integer("timeout_ms", "Timeout in milliseconds (default 15000)")
@@ -188,26 +190,117 @@ public final class ReplayTools {
             TrafficRecord rec = store.get(id);
             if (rec == null) throw new IllegalArgumentException("Traffic record not found: " + id);
 
-            int count = Math.max(1, Math.min(JsonRpcModels.optInt(args, "count", 1), 20));
+            int count = Math.max(1, Math.min(JsonRpcModels.optInt(args, "count", 1), 200));
+            int concurrency = Math.max(1, Math.min(JsonRpcModels.optInt(args, "concurrency", 1), Math.min(count, 50)));
+            long delayMs = Math.max(0L, Math.min(JsonRpcModels.optLong(args, "delay_ms", 0L), 60_000L));
             JsonObject composed = buildReplayArgs(rec, args);
+            int httpPort = httpProxyPortSupplier.getAsInt();
+            int socksPort = socksProxyPortSupplier.getAsInt();
 
-            if (count == 1) {
-                JsonObject result = dispatchByRecordProtocol(rec, composed, httpProxyPortSupplier.getAsInt(), socksProxyPortSupplier.getAsInt());
+            if (count == 1 && concurrency == 1) {
+                JsonObject result = dispatchByRecordProtocol(rec, composed, httpPort, socksPort);
                 result.addProperty("replayedFromId", id);
                 return result;
             }
 
-            JsonArray runs = new JsonArray();
-            for (int i = 0; i < count; i++) {
-                JsonObject run = dispatchByRecordProtocol(rec, composed, httpProxyPortSupplier.getAsInt(), socksProxyPortSupplier.getAsInt());
-                run.addProperty("iteration", i + 1);
-                runs.add(run);
+            long batchStart = System.currentTimeMillis();
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(concurrency, r -> {
+                Thread t = new Thread(r, "charles-mcp-repeat-worker");
+                t.setDaemon(true);
+                return t;
+            });
+            List<java.util.concurrent.Future<JsonObject>> futures = new ArrayList<>(count);
+            java.util.concurrent.atomic.AtomicInteger nextIdx = new java.util.concurrent.atomic.AtomicInteger(0);
+            try {
+                for (int i = 0; i < count; i++) {
+                    futures.add(pool.submit(() -> {
+                        int iter = nextIdx.incrementAndGet();
+                        if (delayMs > 0 && iter > concurrency) {
+                            try { Thread.sleep(delayMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                        }
+                        long t0 = System.currentTimeMillis();
+                        try {
+                            JsonObject run = dispatchByRecordProtocol(rec, composed, httpPort, socksPort);
+                            run.addProperty("iteration", iter);
+                            run.addProperty("ok", true);
+                            if (!run.has("durationMs")) {
+                                run.addProperty("durationMs", System.currentTimeMillis() - t0);
+                            }
+                            return run;
+                        } catch (Throwable t) {
+                            JsonObject errRun = new JsonObject();
+                            errRun.addProperty("iteration", iter);
+                            errRun.addProperty("ok", false);
+                            errRun.addProperty("error", t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+                            errRun.addProperty("durationMs", System.currentTimeMillis() - t0);
+                            return errRun;
+                        }
+                    }));
+                }
+
+                List<Long> durations = new ArrayList<>(count);
+                Map<String, Integer> statusCounts = new LinkedHashMap<>();
+                int success = 0;
+                int failed = 0;
+                JsonArray sampleRuns = new JsonArray();
+                int maxReturnedRuns = 20;
+
+                for (java.util.concurrent.Future<JsonObject> f : futures) {
+                    JsonObject run = f.get();
+                    boolean ok = JsonRpcModels.optBool(run, "ok", false);
+                    if (ok) success++;
+                    else failed++;
+                    long dur = JsonRpcModels.optLong(run, "durationMs", 0L);
+                    durations.add(dur);
+                    int sc = JsonRpcModels.optInt(run, "statusCode", 0);
+                    String scKey = sc > 0 ? String.valueOf(sc) : (ok ? "ok" : "error");
+                    statusCounts.merge(scKey, 1, Integer::sum);
+                    if (sampleRuns.size() < maxReturnedRuns) {
+                        sampleRuns.add(run);
+                    }
+                }
+
+                java.util.Collections.sort(durations);
+                long sum = 0;
+                for (long d : durations) sum += d;
+                double avgMs = durations.isEmpty() ? 0.0 : (sum * 1.0 / durations.size());
+                long minMs = durations.isEmpty() ? 0L : durations.get(0);
+                long maxMs = durations.isEmpty() ? 0L : durations.get(durations.size() - 1);
+                long p50Ms = percentile(durations, 0.50);
+                long p95Ms = percentile(durations, 0.95);
+
+                JsonObject statusObj = new JsonObject();
+                statusCounts.forEach(statusObj::addProperty);
+
+                JsonObject multi = new JsonObject();
+                multi.addProperty("replayedFromId", id);
+                multi.addProperty("total", count);
+                multi.addProperty("concurrency", concurrency);
+                if (delayMs > 0) multi.addProperty("delayMs", delayMs);
+                multi.addProperty("success", success);
+                multi.addProperty("failed", failed);
+                multi.add("statusCounts", statusObj);
+                multi.addProperty("totalElapsedMs", System.currentTimeMillis() - batchStart);
+                multi.addProperty("minMs", minMs);
+                multi.addProperty("avgMs", Math.round(avgMs * 100.0) / 100.0);
+                multi.addProperty("p50Ms", p50Ms);
+                multi.addProperty("p95Ms", p95Ms);
+                multi.addProperty("maxMs", maxMs);
+                multi.add("runs", sampleRuns);
+                if (count > maxReturnedRuns) {
+                    multi.addProperty("runsTruncated", true);
+                }
+                return multi;
+            } finally {
+                pool.shutdownNow();
             }
-            JsonObject multi = new JsonObject();
-            multi.addProperty("replayedFromId", id);
-            multi.addProperty("count", count);
-            multi.add("runs", runs);
-            return multi;
+        }
+
+        private static long percentile(List<Long> sorted, double p) {
+            if (sorted == null || sorted.isEmpty()) return 0L;
+            int idx = (int) Math.ceil(p * sorted.size()) - 1;
+            idx = Math.max(0, Math.min(idx, sorted.size() - 1));
+            return sorted.get(idx);
         }
 
         private JsonObject buildReplayArgs(TrafficRecord rec, JsonObject args) {

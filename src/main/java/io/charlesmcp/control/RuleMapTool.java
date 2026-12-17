@@ -177,9 +177,10 @@ public class RuleMapTool implements McpTool {
                 Object entry = ReflectUtil.newInstance(entryClass);
                 ReflectUtil.setFieldByTypeIndex(entry, locClass, 0, handles.newLocationFromJson(src));
                 ReflectUtil.setFieldByTypeIndex(entry, locClass, 1, handles.newLocationFromJson(dst));
-                ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 0, enabled);
-                ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 1, preserveHost);
-                ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 2, preserveBase);
+                // MapMapping boolean 字段声明顺序：0=preserveHostHeader, 1=preserveBasePath, 2=enabled
+                ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 0, preserveHost);
+                ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 1, preserveBase);
+                ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 2, enabled);
 
                 mappings.add(entry);
                 if (!handles.isToolActive(tool)) {
@@ -201,12 +202,12 @@ public class RuleMapTool implements McpTool {
                 if (src != null) ReflectUtil.setFieldByTypeIndex(entry, locClass, 0, handles.newLocationFromJson(src));
                 JsonObject dst = JsonRpcModels.optObject(args, "dest");
                 if (dst != null) ReflectUtil.setFieldByTypeIndex(entry, locClass, 1, handles.newLocationFromJson(dst));
-                Boolean enabled = ControlSupport.optBooleanObj(args, "enabled");
-                if (enabled != null) ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 0, enabled);
                 Boolean ph = ControlSupport.optBooleanObj(args, "preserve_host_header");
-                if (ph != null) ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 1, ph);
+                if (ph != null) ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 0, ph);
                 Boolean pb = ControlSupport.optBooleanObj(args, "preserve_base_path");
-                if (pb != null) ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 2, pb);
+                if (pb != null) ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 1, pb);
+                Boolean enabled = ControlSupport.optBooleanObj(args, "enabled");
+                if (enabled != null) ReflectUtil.setFieldByTypeIndex(entry, boolean.class, 2, enabled);
 
                 handles.updateTool(tool);
                 if (save) handles.saveConfig();
@@ -266,9 +267,9 @@ public class RuleMapTool implements McpTool {
             Object e = mappings.get(i);
             JsonObject item = new JsonObject();
             item.addProperty("index", i);
-            item.addProperty("enabled", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(e, boolean.class, 0)));
-            item.addProperty("preserveHostHeader", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(e, boolean.class, 1)));
-            item.addProperty("preserveBasePath", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(e, boolean.class, 2)));
+            item.addProperty("preserveHostHeader", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(e, boolean.class, 0)));
+            item.addProperty("preserveBasePath", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(e, boolean.class, 1)));
+            item.addProperty("enabled", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(e, boolean.class, 2)));
             item.add("source", handles.locationToJson(ReflectUtil.getFieldByTypeIndex(e, locClass, 0)));
             item.add("dest", handles.locationToJson(ReflectUtil.getFieldByTypeIndex(e, locClass, 1)));
             arr.add(item);

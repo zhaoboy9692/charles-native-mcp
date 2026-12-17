@@ -44,11 +44,11 @@ flowchart LR
   - Enabling OS system proxy via MCP `proxy_control` requires an explicit `confirm_system_proxy: true` (or legacy `confirm_macos_proxy: true`), otherwise it is rejected.
   - All proxy/SSL/SOCKS config edits mutate `ProxyConfiguration` in place and call `ProxyManager.reload()` directly, avoiding Charles's internal `PropertyChangeListener` that would otherwise silently toggle OS system proxies.
 - **Full-Protocol Traffic Engine (Summary-First)**:
-  - **HTTP / HTTPS**: Headers, status, timing, automatic `gzip`/`deflate` body decompression, truncated/paginated body retrieval to protect LLM context windows.
+  - **HTTP / HTTPS**: Headers, status, HTTP/2 & TLS metadata (`protocolVersion`, `sslProtocol`, `cipherSuite`, `alpnProtocol`), timing breakdown (`dnsDurationMs`, `connectDurationMs`, `sslDurationMs`), automatic `gzip`/`deflate`/`br` (Brotli)/`zstd` decompression, truncated/paginated body retrieval, and one-click runnable **cURL export** (`include_curl: true`).
   - **WebSocket (`ws` / `wss`)**: Frame-by-frame capture with direction (`client_to_server` / `server_to_client`), opcode (`text`, `binary`, `ping`, `pong`, `close`), and payload.
   - **Raw TCP / SOCKS5 / Tunnel**: Endpoint metadata and bidirectional byte chunks rendered in UTF-8, Hex, and Base64.
-- **Active Compose & Replay**: Send new HTTP/HTTPS, WebSocket, or Raw TCP requests (routed through Charles by default), or replay captured traffic by ID with header/body/URL overrides and repeat counts.
-- **Complete Runtime Control (17 MCP Tools)**: Hot-reload SSL Proxying, SOCKS5, Throttling presets, Map Local/Remote, Rewrite, Block/Allow/No-Cache/Block-Cookies/DNS Spoofing, Port Forwarding/Reverse Proxies/Mirror/Auto-Save/Client Process, GUI-free AI Breakpoint Queue, Session Export (`.chls` / `.chlsj` / `.har`), and Profiles.
+- **Active Compose & Repeat Advanced**: Send new HTTP/HTTPS, WebSocket, or Raw TCP requests (routed through Charles by default), or replay captured traffic by ID with overrides, `count` up to 200, `concurrency` (1–50), `delay_ms`, and latency/status statistics (`avg`/`P50`/`P95`/`max`).
+- **Complete Runtime Control (17 MCP Tools)**: Hot-reload SSL Proxying (with per-rule `toggle`), External Proxy upstream nodes (`http`/`https`/`socks` with auth), SOCKS5 custom HTTP ports, Recording Include/Exclude filters, Throttling Selected Hosts & presets, Map Local/Remote, Rewrite (per-rule CRUD + full regex fields), Block/Allow/No-Cache/Block-Cookies/DNS Spoofing, Port Forwarding/Reverse Proxies/Mirror/Auto-Save/Client Process, GUI-free AI Breakpoint Queue (real-time `method`/`path`/`headers`/`remove_headers`/`body_base64` modification), Session Open/Import (auto-populates `TrafficStore`) & Export (`.chls` / `.chlsj` / `.har`), and Profiles.
 
 ---
 
@@ -58,8 +58,8 @@ Powered by **zero hardcoded obfuscated names** (dynamic JPMS/JAR signature disco
 
 | Platform | Charles Version | Verification Status | Notes |
 |---|---|---|---|
-| **macOS (Apple Silicon / Intel)** | **Charles 5.2.2** (Bundled JRE 25) | **Verified on Real Machine (39/39 PASS)** | HTTP/HTTPS SSL MITM, WebSocket, SOCKS5 Raw TCP, all 17 tools, macOS Proxy stays `Enabled: No` |
-| **Windows 11 Pro (x64, Build 22631)** | **Charles 5.2.3** (Bundled JRE 25) | **Verified on Real Machine (26/26 PASS)** | PowerShell 5.1 & CMD `.bat` launcher, HTTP/WS/SOCKS5-TCP capture, all 17 tools, `ProxyEnable=0` throughout |
+| **macOS (Apple Silicon / Intel)** | **Charles 5.2.2** (Bundled JRE 25) | **Verified on Real Machine (v1.0 39/39 + v1.1 16/16 PASS)** | HTTP/HTTPS SSL MITM, Brotli/TLS/HTTP2, WebSocket, SOCKS5 Raw TCP, AI Breakpoints, all 17 tools, macOS Proxy stays `Enabled: No` |
+| **Windows 11 Pro (x64, Build 22631)** | **Charles 5.2.3** (Bundled JRE 25) | **Verified on Real Machine (v1.0 26/26 + v1.1 8/8 PASS)** | PowerShell 5.1 & CMD `.bat` launcher, External Proxy, Repeat Advanced, AI Breakpoints, Session Import, `ProxyEnable=0` throughout |
 | **Linux (x64 / arm64)** | **Charles 5.x / 4.x** | **Supported** | Standard `JAVA_TOOL_OPTIONS` launch; OS system proxy guard cleanly skipped |
 | **Cross-Version** | **Charles 5.0 ~ 5.2.x+** | **Supported (Zero Hardcoded Names)** | Verified across 5.2.2 & 5.2.3 obfuscation changes without recompiling |
 | **Cross-Version** | **Charles 4.x** (`com.xk72.charles.*`) | **Best-Effort Compatible** | Automatic non-modular detection in launcher + `com.xk72.charles.CharlesContext` fallback |
@@ -117,7 +117,7 @@ charles
 
 ```bash
 curl --noproxy '*' http://127.0.0.1:18888/health
-# {"status":"ok","server":"charles-native-mcp","version":"1.0.0","port":18888,"tools":17,"charlesAttached":true}
+# {"status":"ok","server":"charles-native-mcp","version":"1.1.0","port":18888,"tools":17,"charlesAttached":true}
 ```
 
 ---

@@ -51,6 +51,8 @@ public class CharlesHandles {
     private volatile Class<?> cachedLocationEntryClass;
     private volatile Method cachedHttpPortMethod;
     private volatile Method cachedSocksPortMethod;
+    private volatile Method cachedAddProxyListenerMethod;
+    private volatile Method cachedRemoveProxyListenerMethod;
     private final ConcurrentHashMap<String, Method> subConfigGetters = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Class<?>> exporterClasses = new ConcurrentHashMap<>();
     private volatile boolean exportersScanned;
@@ -502,7 +504,8 @@ public class CharlesHandles {
 
     /**
      * 安全重载 Proxy / HTTP / SOCKS / SSL 配置，绝对不触碰 macOS / Windows 系统代理。
-     * 在 ProxyManager 中，public 无参 boolean 方法按声明顺序为 [0]=reloadProxyConfig, [1]=isRunning, [2]=isThrottling。
+     * ProxyManager 仅有的 3 个 public 无参 boolean 方法为 reloadProxyConfig、isRunning（纯读）、isThrottling（纯读）；
+     * 因 Class.getDeclaredMethods() 不保证声明顺序，逐一调用即可 100% 保证 reloadProxyConfig 执行且两个纯 getter 零副作用。
      */
     public boolean reloadProxyConfigSafe() {
         Object pm = getProxyManager();
@@ -510,28 +513,40 @@ public class CharlesHandles {
         if (boolMethods.isEmpty()) {
             throw new IllegalStateException("Cannot locate reloadProxyConfig() on " + pm.getClass().getName());
         }
-        Object res = ReflectUtil.invokeMethod(pm, boolMethods.get(0));
-        return Boolean.TRUE.equals(res);
+        boolean anyTrue = false;
+        for (Method m : boolMethods) {
+            Object res = ReflectUtil.invokeMethod(pm, m);
+            if (Boolean.TRUE.equals(res)) {
+                anyTrue = true;
+            }
+        }
+        return anyTrue;
     }
 
     /**
-     * ProxyManager 的 public 无参 void 方法声明顺序固定为：
-     * [0]=start, [1]=stop, [2]=reloadAccessControl, [3]=reloadThrottling,
-     * [4]=reloadExternalProxy, [5]=reloadDns, [6]=reloadExternalDns
+     * 安全触发非 proxyConfiguration 子配置（AccessControl / Throttling / ExternalProxy / DNS / ExternalDNS）的原生重载：
+     * 直接调用 Configuration 上唯一参数类型匹配的 public void setter(SubConfig)，
+     * 触发 Charles 原生 PropertyChangeListener(name, null, subCfg)，零硬编码、零 getDeclaredMethods 顺序依赖、绝不触发 iNAU 系统代理。
      */
-    private void invokeProxyManagerVoidByIndex(int index) {
-        Object pm = getProxyManager();
-        List<Method> ms = ReflectUtil.findPublicDeclaredMethods(pm.getClass(), false, void.class);
-        if (index >= 0 && index < ms.size()) {
-            ReflectUtil.invokeMethod(pm, ms.get(index));
+    private void fireSafeSubConfigReload(Object subCfg) {
+        if (subCfg == null) return;
+        Object cfg = getConfiguration();
+        if (cfg == null) return;
+        // 严禁对 ProxyConfiguration 调用 setter（会触发 iNAU 自动开启系统代理）
+        if (subCfg.toString().startsWith("ProxyConfiguration(")) {
+            throw new IllegalStateException("Refused to call Configuration setter for ProxyConfiguration (safety guard)");
+        }
+        List<Method> setters = ReflectUtil.findPublicDeclaredMethods(cfg.getClass(), false, void.class, subCfg.getClass());
+        if (!setters.isEmpty()) {
+            ReflectUtil.invokeMethod(cfg, setters.get(0), subCfg);
         }
     }
 
-    public void reloadAccessControlConfig() { invokeProxyManagerVoidByIndex(2); }
-    public void reloadThrottlingConfig()    { invokeProxyManagerVoidByIndex(3); }
-    public void reloadExternalProxyConfig() { invokeProxyManagerVoidByIndex(4); }
-    public void reloadDnsConfig()           { invokeProxyManagerVoidByIndex(5); }
-    public void reloadExternalDnsConfig()   { invokeProxyManagerVoidByIndex(6); }
+    public void reloadAccessControlConfig() { fireSafeSubConfigReload(getAccessControlConfiguration()); }
+    public void reloadThrottlingConfig()    { fireSafeSubConfigReload(getThrottlingConfiguration()); }
+    public void reloadExternalProxyConfig() { fireSafeSubConfigReload(getExternalProxyConfiguration()); }
+    public void reloadDnsConfig()           { fireSafeSubConfigReload(getDnsConfiguration()); }
+    public void reloadExternalDnsConfig()   { fireSafeSubConfigReload(getExternalDnsConfiguration()); }
 
     public void interruptLocations(Collection<?> locations) {
         if (locations == null || locations.isEmpty()) return;
@@ -546,21 +561,80 @@ public class CharlesHandles {
     }
 
     public void addProxyListener(Object listener) {
+        Object pm = getProxyManager();
+        if (cachedAddProxyListenerMethod != null) {
+            ReflectUtil.invokeMethod(pm, cachedAddProxyListenerMethod, listener);
+            return;
+        }
         Class<?> plClass = requireCharlesClass("com.xk72.proxy.ProxyListener");
-        List<Method> ms = ReflectUtil.findPublicDeclaredMethods(getProxyManager().getClass(), false, void.class, plClass);
+        List<Method> ms = ReflectUtil.findPublicDeclaredMethods(pm.getClass(), false, void.class, plClass);
         if (ms.isEmpty()) {
             throw new IllegalStateException("Cannot locate addProxyListener on ProxyManager");
         }
-        ReflectUtil.invokeMethod(getProxyManager(), ms.get(0), listener);
+        if (ms.size() == 1) {
+            cachedAddProxyListenerMethod = ms.get(0);
+            ReflectUtil.invokeMethod(pm, cachedAddProxyListenerMethod, listener);
+            return;
+        }
+        // Class.getDeclaredMethods() 顺序不保证固定：通过检查底层 ProxyListener 广播列表是否包含 listener 100% 精准识别 add vs remove
+        for (int i = 0; i < ms.size(); i++) {
+            Method candidate = ms.get(i);
+            ReflectUtil.invokeMethod(pm, candidate, listener);
+            if (isListenerPresentInProxyManager(pm, listener)) {
+                cachedAddProxyListenerMethod = candidate;
+                cachedRemoveProxyListenerMethod = ms.get(i == 0 ? 1 : 0);
+                System.err.println("[CharlesMCP] Registered ProxyListener via " + pm.getClass().getName()
+                        + "." + candidate.getName() + " (verified in backing list)");
+                return;
+            }
+        }
+        // 兜底：若底层列表未命中（例如某版本结构不同），至少确保重新调用第 0 个方法而不会被第 2 个 remove 抵消
+        cachedAddProxyListenerMethod = ms.get(0);
+        cachedRemoveProxyListenerMethod = ms.get(1);
+        ReflectUtil.invokeMethod(pm, cachedAddProxyListenerMethod, listener);
     }
 
     public void removeProxyListener(Object listener) {
+        Object pm = getProxyManager();
+        if (cachedRemoveProxyListenerMethod != null) {
+            ReflectUtil.invokeMethod(pm, cachedRemoveProxyListenerMethod, listener);
+            return;
+        }
         Class<?> plClass = requireCharlesClass("com.xk72.proxy.ProxyListener");
-        List<Method> ms = ReflectUtil.findPublicDeclaredMethods(getProxyManager().getClass(), false, void.class, plClass);
+        List<Method> ms = ReflectUtil.findPublicDeclaredMethods(pm.getClass(), false, void.class, plClass);
         if (ms.size() < 2) {
             throw new IllegalStateException("Cannot locate removeProxyListener on ProxyManager");
         }
-        ReflectUtil.invokeMethod(getProxyManager(), ms.get(1), listener);
+        for (Method m : ms) {
+            boolean had = isListenerPresentInProxyManager(pm, listener);
+            if (had) {
+                ReflectUtil.invokeMethod(pm, m, listener);
+                if (!isListenerPresentInProxyManager(pm, listener)) {
+                    cachedRemoveProxyListenerMethod = m;
+                    return;
+                }
+            }
+        }
+        ReflectUtil.invokeMethod(pm, ms.get(1), listener);
+    }
+
+    private boolean isListenerPresentInProxyManager(Object pm, Object listener) {
+        try {
+            Class<?> plClass = requireCharlesClass("com.xk72.proxy.ProxyListener");
+            for (Field f : ReflectUtil.getDeclaredInstanceFields(pm.getClass())) {
+                Object val = f.get(pm);
+                if (val == null || !plClass.isInstance(val)) continue;
+                Field listField = ReflectUtil.findFirstListField(val.getClass());
+                if (listField != null) {
+                    Object list = listField.get(val);
+                    if (list instanceof List && ((List<?>) list).contains(listener)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     // ==================== 跨平台系统代理（零硬编码扫描，macOS + Windows） ====================
@@ -1076,7 +1150,9 @@ public class CharlesHandles {
         for (Method m : fm.getClass().getMethods()) {
             if (m.getParameterCount() == 1 && m.getParameterTypes()[0] == File.class
                     && sessionClass.isAssignableFrom(m.getReturnType())) {
-                return ReflectUtil.invokeMethod(fm, m, file);
+                final Method targetMethod = m;
+                // 必须在 Swing EDT 上执行，避免 FileManager.open -> CharlesFrame.addFrame 触发 AWTTreeLock 双向死锁
+                return ReflectUtil.runOnEdtIfNeeded(() -> ReflectUtil.invokeMethod(fm, targetMethod, file));
             }
         }
         throw new IllegalStateException("Cannot locate openSession(File) on FileManager");
@@ -1088,7 +1164,9 @@ public class CharlesHandles {
         for (Method m : fm.getClass().getMethods()) {
             if (m.getParameterCount() == 2 && m.getParameterTypes()[0].isAssignableFrom(sessionClass)
                     && m.getParameterTypes()[1] == File.class && m.getReturnType() == boolean.class) {
-                return Boolean.TRUE.equals(ReflectUtil.invokeMethod(fm, m, session, file));
+                final Method targetMethod = m;
+                Object res = ReflectUtil.runOnEdtIfNeeded(() -> ReflectUtil.invokeMethod(fm, targetMethod, session, file));
+                return Boolean.TRUE.equals(res);
             }
         }
         throw new IllegalStateException("Cannot locate saveSession(Session, File) on FileManager");

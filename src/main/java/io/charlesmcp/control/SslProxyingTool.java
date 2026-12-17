@@ -39,7 +39,7 @@ public class SslProxyingTool implements McpTool {
     public JsonObject inputSchema() {
         return JsonRpcModels.schema()
                 .strEnum("action", "Action to perform",
-                        "list", "add", "add_wildcard", "remove", "clear", "set_enabled", "get_ca_cert", "export_ca_cert")
+                        "list", "add", "add_wildcard", "toggle", "remove", "clear", "set_enabled", "get_ca_cert", "export_ca_cert")
                 .strEnum("list_type", "Target list: include (default) or exclude", "include", "exclude")
                 .str("host", "Hostname or wildcard pattern (e.g. *, *.example.com, api.foo.com)")
                 .str("port", "Port or wildcard (e.g. *, 443, 8443)")
@@ -96,6 +96,46 @@ public class SslProxyingTool implements McpTool {
                 handles.reloadProxyConfigSafe();
                 if (save) handles.saveConfig();
                 return ControlSupport.ok("Added SSL location " + host + ":" + port + " to " + listType,
+                        buildSslSummary(proxyCfg, includeWmbi, excludeWmbi));
+            }
+
+            case "toggle": {
+                List<Object> list = handles.getWmbIList(targetWmbi);
+                Integer idx = ControlSupport.optIntObj(args, "index");
+                Boolean explicitEnabled = ControlSupport.optBooleanObj(args, "enabled");
+                int toggled = 0;
+                if (idx != null) {
+                    if (idx < 0 || idx >= list.size()) {
+                        return ControlSupport.error("Index out of range: " + idx + " (size=" + list.size() + ")");
+                    }
+                    Object entry = list.get(idx);
+                    boolean next = explicitEnabled != null ? explicitEnabled : !handles.isEntryEnabled(entry);
+                    handles.setEntryEnabled(entry, next);
+                    toggled = 1;
+                } else {
+                    String host = JsonRpcModels.optString(args, "host", null);
+                    String port = JsonRpcModels.optString(args, "port", null);
+                    if (host == null) {
+                        return ControlSupport.error("Provide either index or host (and optional port) to toggle");
+                    }
+                    for (Object entry : list) {
+                        Object loc = handles.getLocationFromEntry(entry);
+                        String lh = loc != null ? String.valueOf(ReflectUtil.invoke(loc, "getHost")) : "";
+                        Object lpObj = loc != null ? ReflectUtil.invoke(loc, "getPort") : null;
+                        String lp = lpObj != null ? String.valueOf(lpObj) : "";
+                        if (host.equals(lh) && (port == null || port.equals(lp))) {
+                            boolean next = explicitEnabled != null ? explicitEnabled : !handles.isEntryEnabled(entry);
+                            handles.setEntryEnabled(entry, next);
+                            toggled++;
+                        }
+                    }
+                }
+                if (toggled == 0) {
+                    return ControlSupport.error("No matching SSL location found to toggle");
+                }
+                handles.reloadProxyConfigSafe();
+                if (save) handles.saveConfig();
+                return ControlSupport.ok("Toggled " + toggled + " SSL location(s) in " + listType,
                         buildSslSummary(proxyCfg, includeWmbi, excludeWmbi));
             }
 

@@ -36,12 +36,14 @@ public class RuleRewriteTool implements McpTool {
     public JsonObject inputSchema() {
         return JsonRpcModels.schema()
                 .strEnum("action", "Action to perform",
-                        "list", "set_enabled", "add_set", "update_set", "remove_set", "clear_sets")
+                        "list", "set_enabled", "add_set", "update_set", "remove_set", "clear_sets", "add_rule", "remove_rule")
                 .bool("enabled", "Tool enabled state (for set_enabled) or set active state (default true)")
                 .bool("debugging", "Rewrite debugging toggle")
-                .integer("set_index", "0-based RewriteSet index for update_set/remove_set")
+                .integer("set_index", "0-based RewriteSet index for update_set/remove_set/add_rule/remove_rule")
+                .integer("rule_index", "0-based RewriteRule index within the set for remove_rule")
                 .str("name", "RewriteSet name")
                 .arr("locations", "Array of location objects [{protocol, host, port, path, query, enabled}]", "object")
+                .obj("rule", "Single RewriteRule object for add_rule")
                 .arr("rules", "Array of rule objects [{rule_type, active, match_header, match_value, match_header_regex, match_value_regex, match_request, match_response, new_header, new_value, new_header_regex, new_value_regex, match_whole_value, case_sensitive, replace_type}]", "object")
                 .bool("save", "Persist changes via saveConfig() (default false)")
                 .required("action")
@@ -126,6 +128,44 @@ public class RuleRewriteTool implements McpTool {
                 handles.updateTool(tool);
                 if (save) handles.saveConfig();
                 return ControlSupport.ok("Cleared " + count + " Rewrite sets", serializeRewrite(tool, cfg, sets, wmbiClass));
+            }
+
+            case "add_rule": {
+                Integer setIdx = ControlSupport.optIntObj(args, "set_index");
+                if (setIdx == null || setIdx < 0 || setIdx >= sets.size()) {
+                    return ControlSupport.error("Invalid or missing set_index (size=" + sets.size() + ")");
+                }
+                JsonObject ruleObj = JsonRpcModels.optObject(args, "rule");
+                if (ruleObj == null) {
+                    return ControlSupport.error("Missing required parameter: rule");
+                }
+                Object set = sets.get(setIdx);
+                Class<?> ruleClass = handles.getToolRuleElementClass(set);
+                JsonArray single = new JsonArray();
+                single.add(ruleObj);
+                List<Object> built = buildRulesFromJsonArray(ruleClass, single);
+                handles.getToolRuleList(set).addAll(built);
+                handles.updateTool(tool);
+                if (save) handles.saveConfig();
+                return ControlSupport.ok("Added rule to Rewrite set #" + setIdx, serializeRewrite(tool, cfg, sets, wmbiClass));
+            }
+
+            case "remove_rule": {
+                Integer setIdx = ControlSupport.optIntObj(args, "set_index");
+                if (setIdx == null || setIdx < 0 || setIdx >= sets.size()) {
+                    return ControlSupport.error("Invalid or missing set_index (size=" + sets.size() + ")");
+                }
+                Object set = sets.get(setIdx);
+                List<Object> rules = handles.getToolRuleList(set);
+                Integer ruleIdx = ControlSupport.optIntObj(args, "rule_index");
+                if (ruleIdx == null || ruleIdx < 0 || ruleIdx >= rules.size()) {
+                    return ControlSupport.error("Invalid or missing rule_index (size=" + rules.size() + ")");
+                }
+                rules.remove((int) ruleIdx);
+                handles.updateTool(tool);
+                if (save) handles.saveConfig();
+                return ControlSupport.ok("Removed rule #" + ruleIdx + " from Rewrite set #" + setIdx,
+                        serializeRewrite(tool, cfg, sets, wmbiClass));
             }
 
             default:
@@ -270,10 +310,19 @@ public class RuleRewriteTool implements McpTool {
                 ro.addProperty("ruleTypeName", ruleTypeName(rt));
                 putIfNotNull(ro, "matchHeader", ReflectUtil.getFieldByTypeIndex(r, String.class, 0));
                 putIfNotNull(ro, "matchValue", ReflectUtil.getFieldByTypeIndex(r, String.class, 1));
+                ro.addProperty("matchHeaderRegex", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(r, boolean.class, 1)));
+                ro.addProperty("matchValueRegex", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(r, boolean.class, 2)));
                 ro.addProperty("matchRequest", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(r, boolean.class, 3)));
                 ro.addProperty("matchResponse", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(r, boolean.class, 4)));
                 putIfNotNull(ro, "newHeader", ReflectUtil.getFieldByTypeIndex(r, String.class, 2));
                 putIfNotNull(ro, "newValue", ReflectUtil.getFieldByTypeIndex(r, String.class, 3));
+                ro.addProperty("newHeaderRegex", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(r, boolean.class, 5)));
+                ro.addProperty("newValueRegex", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(r, boolean.class, 6)));
+                ro.addProperty("matchWholeValue", Boolean.TRUE.equals(ReflectUtil.getFieldByTypeIndex(r, boolean.class, 7)));
+                Object csObj = ReflectUtil.getFieldByTypeIndex(r, Boolean.class, 0);
+                if (csObj instanceof Boolean) {
+                    ro.addProperty("caseSensitive", (Boolean) csObj);
+                }
                 ro.addProperty("replaceType", ((Number) ReflectUtil.getFieldByTypeIndex(r, int.class, 1)).intValue());
                 rulesArr.add(ro);
             }

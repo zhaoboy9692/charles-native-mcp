@@ -24,6 +24,7 @@ public class TrafficRecord {
 
     public long id;
     public volatile String protocol = "http"; // http | https | ws | wss | tcp | socks | tunnel
+    public volatile String protocolVersion;   // e.g. HTTP/1.1, HTTP/2.0
     public volatile String status = "ACTIVE"; // ACTIVE | COMPLETE | FAILED | ABORTED
     public volatile String method;
     public volatile String scheme;
@@ -40,6 +41,13 @@ public class TrafficRecord {
     public volatile long startTime;
     public volatile long endTime;
     public volatile long durationMs;
+    public volatile long dnsDurationMs;
+    public volatile long connectDurationMs;
+    public volatile long sslDurationMs;
+
+    public volatile String sslProtocol;
+    public volatile String cipherSuite;
+    public volatile String alpnProtocol;
 
     public volatile String remoteAddress;
     public volatile String clientAddress;
@@ -168,7 +176,14 @@ public class TrafficRecord {
         JsonObject o = toSummaryJson();
         o.addProperty("url", computeUrl());
         if (scheme != null) o.addProperty("scheme", scheme);
+        if (protocolVersion != null && !protocolVersion.isEmpty()) o.addProperty("protocolVersion", protocolVersion);
         if (responseReason != null) o.addProperty("responseReason", responseReason);
+        if (sslProtocol != null && !sslProtocol.isEmpty()) o.addProperty("sslProtocol", sslProtocol);
+        if (cipherSuite != null && !cipherSuite.isEmpty()) o.addProperty("cipherSuite", cipherSuite);
+        if (alpnProtocol != null && !alpnProtocol.isEmpty()) o.addProperty("alpnProtocol", alpnProtocol);
+        if (dnsDurationMs > 0) o.addProperty("dnsDurationMs", dnsDurationMs);
+        if (connectDurationMs > 0) o.addProperty("connectDurationMs", connectDurationMs);
+        if (sslDurationMs > 0) o.addProperty("sslDurationMs", sslDurationMs);
         if (remoteAddress != null) o.addProperty("remoteAddress", remoteAddress);
         if (clientAddress != null) o.addProperty("clientAddress", clientAddress);
         if (endTime > 0) o.addProperty("endTime", endTime);
@@ -296,5 +311,48 @@ public class TrafficRecord {
             }
         }
         return checkLen == 0 || (nonPrintable * 100 / checkLen) < 15;
+    }
+
+    /**
+     * 生成可直接执行的可复制 cURL 命令。
+     */
+    public String toCurlCommand() {
+        StringBuilder sb = new StringBuilder("curl");
+        String m = (method != null && !method.isEmpty()) ? method.toUpperCase(Locale.ROOT) : "GET";
+        if (!"GET".equals(m)) {
+            sb.append(" -X ").append(shellQuote(m));
+        }
+        String u = computeUrl();
+        sb.append(' ').append(shellQuote(u != null ? u : ""));
+
+        synchronized (requestHeaders) {
+            for (Map.Entry<String, List<String>> e : requestHeaders.entrySet()) {
+                String k = e.getKey();
+                if (k == null || k.isEmpty() || k.startsWith(":")) continue;
+                if (k.equalsIgnoreCase("content-length") || k.equalsIgnoreCase("host")) continue;
+                List<String> vals = e.getValue();
+                if (vals == null) continue;
+                for (String v : vals) {
+                    sb.append(" \\\n  -H ").append(shellQuote(k + ": " + (v != null ? v : "")));
+                }
+            }
+        }
+
+        if (requestBody != null && requestBody.length > 0) {
+            String ct = getHeaderFirst(requestHeaders, "content-type");
+            if (isTextContent(ct, requestBody)) {
+                String bodyStr = new String(requestBody, StandardCharsets.UTF_8);
+                sb.append(" \\\n  --data-raw ").append(shellQuote(bodyStr));
+            } else {
+                String b64 = Base64.getEncoder().encodeToString(requestBody);
+                sb.append(" \\\n  --data-binary \"$(printf '%s' ").append(shellQuote(b64)).append(" | base64 -d)\"");
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String shellQuote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\"'\"'") + "'";
     }
 }

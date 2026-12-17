@@ -44,11 +44,11 @@ flowchart LR
   - 通过 MCP `proxy_control` 开启系统代理必须显式传入 `confirm_system_proxy: true`（兼容旧参数 `confirm_macos_proxy: true`），否则拒绝执行；
   - 修改代理/SSL/SOCKS 配置全部采用原地更新 + 直接调用 `ProxyManager.reload()`，彻底绕开 Charles 内部会静默开启系统代理的 `PropertyChangeListener`。
 - **全协议实时抓包（Summary-First 防爆上下文）**：
-  - **HTTP / HTTPS**：完整请求/响应头、状态码、耗时、自动 `gzip`/`deflate` 解压、支持 `max_body_chars` 截断与 `body_offset` 分页。
+  - **HTTP / HTTPS**：完整请求/响应头、HTTP/2 与 TLS 握手元数据（`protocolVersion`、`sslProtocol`、`cipherSuite`、`alpnProtocol`）、分阶段耗时（`dnsDurationMs`、`connectDurationMs`、`sslDurationMs`）、自动 `gzip`/`deflate`/`br` (Brotli)/`zstd` 解压、支持 `max_body_chars` 截断与 `body_offset` 分页、以及一键导出可执行 **cURL 命令**（`include_curl: true`）。
   - **WebSocket (`ws` / `wss`)**：逐帧捕获发送方向（`client_to_server` / `server_to_client`）、帧类型（`text` / `binary` / `ping` / `pong` / `close`）与载荷。
   - **Raw TCP / SOCKS5 / Tunnel**：连接端点与双向原始字节流分片（同时提供 UTF-8、Hex、Base64 视图）。
-- **主动发包与重放**：支持主动构造 HTTP/HTTPS、WebSocket、Raw TCP 请求（默认走 Charles 代理），以及按抓包记录 ID 覆写参数并多次重放。
-- **全功能运行时控制（17 个高内聚 MCP 工具）**：热生效且无 GUI 阻塞弹窗，完整覆盖 Charles 代理、SSL、规则与会话管理。
+- **主动发包与 Repeat Advanced**：支持主动构造 HTTP/HTTPS、WebSocket、Raw TCP 请求（默认走 Charles 代理），以及按抓包记录 ID 覆写参数、并发重放（`count` 最高 200、`concurrency` 1–50、`delay_ms`）并返回耗时/状态码统计汇总（`avg`/`P50`/`P95`/`max`）。
+- **全功能运行时控制（17 个高内聚 MCP 工具）**：热生效且无 GUI 阻塞弹窗，完整覆盖 SSL Proxying（含单条 `toggle`）、External Proxy 上游节点 CRUD（`http`/`https`/`socks` 及鉴权）、SOCKS5 自定义 HTTP 端口、Recording Include/Exclude 过滤、Throttling Selected Hosts 与弱网预设、Map Local/Remote、Rewrite（单条规则 CRUD + 全量正则字段）、Filter、Port Forwarding/Reverse Proxies/Mirror/Auto-Save、无弹窗 AI 断点实时改包（支持 `method`/`path`/`headers`/`remove_headers`/`body_base64`）、Session 打开/导入（自动灌入 `TrafficStore`）与导出、Profiles 管理。
 
 ---
 
@@ -58,8 +58,8 @@ flowchart LR
 
 | 平台 | Charles 版本 | 实测验证状态 | 说明 |
 |---|---|---|---|
-| **macOS (Apple Silicon / Intel)** | **Charles 5.2.2**（内置 JRE 25） | **真机完整验证 (39/39 PASS)** | HTTP/HTTPS SSL 真解密、WebSocket、SOCKS5 Raw TCP、17 工具全通、macOS 系统代理全程 `Enabled: No` |
-| **Windows 11 专业版 (x64, 22631)** | **Charles 5.2.3**（内置 JRE 25） | **真机完整验证 (26/26 PASS)** | PowerShell 5.1 与 `.bat` 一次启动、HTTP/WS/SOCKS5-TCP 抓包、17 工具全通、注册表 `ProxyEnable=0` 全程保持关闭 |
+| **macOS (Apple Silicon / Intel)** | **Charles 5.2.2**（内置 JRE 25） | **真机完整验证 (v1.0 39/39 + v1.1 16/16 PASS)** | HTTP/HTTPS SSL 真解密、Brotli/TLS/HTTP2、WebSocket、SOCKS5 Raw TCP、AI 断点实时改包、17 工具全通、macOS 系统代理全程 `Enabled: No` |
+| **Windows 11 专业版 (x64, 22631)** | **Charles 5.2.3**（内置 JRE 25） | **真机完整验证 (v1.0 26/26 + v1.1 8/8 PASS)** | PowerShell 5.1 与 `.bat` 一次启动、External Proxy、Repeat Advanced、AI 断点、历史会话导入、注册表 `ProxyEnable=0` 全程保持关闭 |
 | **Linux (x64 / arm64)** | **Charles 5.x / 4.x** | **支持** | 标准 `JAVA_TOOL_OPTIONS` 启动；系统代理守护自动跳过 |
 | **跨版本兼容** | **Charles 5.0 ~ 5.2.x+** | **支持（零硬编码混淆名）** | 已实测同一 JAR 无缝跨越 5.2.2 与 5.2.3 混淆名重随机化 |
 | **跨版本兼容** | **Charles 4.x**（`com.xk72.charles.*`） | **基础兼容** | 启动脚本自动识别非模块化运行环境 + `com.xk72.charles.CharlesContext` 自动回退 |
@@ -117,7 +117,7 @@ charles
 
 ```bash
 curl --noproxy '*' http://127.0.0.1:18888/health
-# {"status":"ok","server":"charles-native-mcp","version":"1.0.0","port":18888,"tools":17,"charlesAttached":true}
+# {"status":"ok","server":"charles-native-mcp","version":"1.1.0","port":18888,"tools":17,"charlesAttached":true}
 ```
 
 ---

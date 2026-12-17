@@ -31,7 +31,7 @@ public class McpHttpServer {
 
     private static final String DEFAULT_PROTOCOL_VERSION = "2025-03-26";
     private static final String SERVER_NAME = "charles-native-mcp";
-    private static final String SERVER_VERSION = "1.0.0";
+    private static final String SERVER_VERSION = "1.1.0";
 
     private final String host;
     private final int port;

@@ -3,6 +3,7 @@ package io.charlesmcp.control;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,18 +27,29 @@ public final class AiBreakpointQueue {
         public final DecisionType type;
         public final String method;
         public final String url;
+        public final String path;
         public final Integer statusCode;
         public final Map<String, String> headers;
+        public final List<String> removeHeaders;
         public final String body;
+        public final String bodyBase64;
 
         public Decision(DecisionType type, String method, String url, Integer statusCode,
                         Map<String, String> headers, String body) {
+            this(type, method, url, null, statusCode, headers, null, body, null);
+        }
+
+        public Decision(DecisionType type, String method, String url, String path, Integer statusCode,
+                        Map<String, String> headers, List<String> removeHeaders, String body, String bodyBase64) {
             this.type = type;
             this.method = method;
             this.url = url;
+            this.path = path;
             this.statusCode = statusCode;
             this.headers = headers;
+            this.removeHeaders = removeHeaders;
             this.body = body;
+            this.bodyBase64 = bodyBase64;
         }
 
         public static Decision resume() {

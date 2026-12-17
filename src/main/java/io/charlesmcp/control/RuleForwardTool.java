@@ -52,6 +52,7 @@ public class RuleForwardTool implements McpTool {
                 .str("exporter", "Auto Save exporter format, e.g. chls or chlsj (auto_save)")
                 .bool("enable_on_startup", "Auto Save enable on startup")
                 .bool("save_low_mem", "Auto Save on low memory")
+                .bool("start_on_multiple", "Auto Save start on multiple of save period")
                 .obj("location", "Location object for mirror / client_process")
                 .bool("use_selected_locations", "Apply only to selected locations (mirror / client_process)")
                 .bool("save", "Persist changes via saveConfig() (default false)")
@@ -311,6 +312,8 @@ public class RuleForwardTool implements McpTool {
                 if (onStartup != null) ReflectUtil.setFieldByTypeIndex(cfg, boolean.class, 0, onStartup);
                 Boolean lowMem = ControlSupport.optBooleanObj(args, "save_low_mem");
                 if (lowMem != null) ReflectUtil.setFieldByTypeIndex(cfg, boolean.class, 1, lowMem);
+                Boolean startMult = ControlSupport.optBooleanObj(args, "start_on_multiple");
+                if (startMult != null) ReflectUtil.setFieldByTypeIndex(cfg, boolean.class, 2, startMult);
                 String path = JsonRpcModels.optString(args, "save_path", null);
                 if (path != null) ReflectUtil.setFieldByTypeIndex(cfg, String.class, 0, path);
                 Integer period = ControlSupport.optIntObj(args, "save_period");

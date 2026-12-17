@@ -241,6 +241,9 @@ public class NativeProxyListener {
         String method = asString(invokeNoArg(event, "getMethod"));
         if (method != null && !method.isEmpty()) rec.method = method;
 
+        String protoVer = asString(invokeNoArg(event, "getProtocolVersion"));
+        if (protoVer != null && !protoVer.isEmpty()) rec.protocolVersion = protoVer;
+
         String proto = asString(invokeNoArg(event, "getProtocol"));
         if (proto != null && !proto.isEmpty()) {
             rec.scheme = proto.toLowerCase(Locale.ROOT);
@@ -248,6 +251,24 @@ public class NativeProxyListener {
                 rec.protocol = rec.scheme;
             }
         }
+
+        String sslProto = asString(invokeNoArg(event, "getSslProtocol"));
+        if (sslProto != null && !sslProto.isEmpty()) rec.sslProtocol = sslProto;
+
+        String cipher = asString(invokeNoArg(event, "getCipherSuite"));
+        if (cipher != null && !cipher.isEmpty()) rec.cipherSuite = cipher;
+
+        String alpn = asString(invokeNoArg(event, "getAlpnProtocol"));
+        if (alpn != null && !alpn.isEmpty()) rec.alpnProtocol = alpn;
+
+        Long dnsDur = asLong(invokeNoArg(event, "getDnsDuration"));
+        if (dnsDur != null && dnsDur > 0) rec.dnsDurationMs = dnsDur;
+
+        Long connDur = asLong(invokeNoArg(event, "getConnectDuration"));
+        if (connDur != null && connDur > 0) rec.connectDurationMs = connDur;
+
+        Long sslDur = asLong(invokeNoArg(event, "getSslDuration"));
+        if (sslDur != null && sslDur > 0) rec.sslDurationMs = sslDur;
 
         String host = asString(invokeNoArg(event, "getHost"));
         if (host != null && !host.isEmpty()) rec.host = host;
@@ -398,7 +419,7 @@ public class NativeProxyListener {
         Boolean decoded = asBool(invokeNoArg(event, "isRequestBodyDecoded"));
         if (!Boolean.TRUE.equals(decoded)) {
             String ce = TrafficRecord.getHeaderFirst(rec.requestHeaders, "content-encoding");
-            raw = tryDecompress(raw, ce);
+            raw = tryDecompress(raw, ce, event != null ? event.getClass().getClassLoader() : null);
         }
         rec.setRequestBodySafe(raw);
     }
@@ -414,7 +435,7 @@ public class NativeProxyListener {
         Boolean decoded = asBool(invokeNoArg(event, "isResponseBodyDecoded"));
         if (!Boolean.TRUE.equals(decoded)) {
             String ce = TrafficRecord.getHeaderFirst(rec.responseHeaders, "content-encoding");
-            raw = tryDecompress(raw, ce);
+            raw = tryDecompress(raw, ce, event != null ? event.getClass().getClassLoader() : null);
         }
         rec.setResponseBodySafe(raw);
     }
@@ -487,39 +508,72 @@ public class NativeProxyListener {
         }
     }
 
-    private static byte[] tryDecompress(byte[] raw, String contentEncoding) {
+    private static byte[] tryDecompress(byte[] raw, String contentEncoding, ClassLoader charlesLoader) {
         if (raw == null || raw.length == 0 || contentEncoding == null || contentEncoding.isEmpty()) {
             return raw;
         }
         String ce = contentEncoding.toLowerCase(Locale.ROOT).trim();
         try {
             if (ce.contains("gzip")) {
-                try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(raw));
-                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = gis.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                        if (out.size() >= TrafficRecord.MAX_BODY_CAPTURE_BYTES) break;
-                    }
-                    return out.toByteArray();
+                try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(raw))) {
+                    return readLimited(gis);
                 }
             } else if (ce.contains("deflate")) {
-                try (InflaterInputStream iis = new InflaterInputStream(new ByteArrayInputStream(raw));
-                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = iis.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                        if (out.size() >= TrafficRecord.MAX_BODY_CAPTURE_BYTES) break;
+                try (InflaterInputStream iis = new InflaterInputStream(new ByteArrayInputStream(raw))) {
+                    return readLimited(iis);
+                }
+            } else if (ce.equals("br") || ce.contains("br")) {
+                // 反射调用 Charles 自带 dec-0.1.2.jar 中的 org.brotli.dec.BrotliInputStream
+                try (java.io.InputStream brIn = openReflectiveStream(
+                        "org.brotli.dec.BrotliInputStream", new ByteArrayInputStream(raw), charlesLoader)) {
+                    if (brIn != null) {
+                        return readLimited(brIn);
                     }
-                    return out.toByteArray();
+                }
+            } else if (ce.contains("zstd") || ce.contains("zst")) {
+                // 反射调用 Charles 自带 zstd-jni 中的 com.github.luben.zstd.ZstdInputStream
+                try (java.io.InputStream zstdIn = openReflectiveStream(
+                        "com.github.luben.zstd.ZstdInputStream", new ByteArrayInputStream(raw), charlesLoader)) {
+                    if (zstdIn != null) {
+                        return readLimited(zstdIn);
+                    }
                 }
             }
         } catch (Throwable ignored) {
-            // 解压失败时保留原始字节
+            // 解压失败或依赖不可用时安全降级保留原始字节
         }
         return raw;
+    }
+
+    private static java.io.InputStream openReflectiveStream(String className, java.io.InputStream in, ClassLoader preferred) {
+        ClassLoader[] loaders = new ClassLoader[]{
+                preferred,
+                Thread.currentThread().getContextClassLoader(),
+                ClassLoader.getSystemClassLoader(),
+                NativeProxyListener.class.getClassLoader()
+        };
+        for (ClassLoader cl : loaders) {
+            if (cl == null) continue;
+            try {
+                Class<?> cls = Class.forName(className, true, cl);
+                java.lang.reflect.Constructor<?> ctor = cls.getConstructor(java.io.InputStream.class);
+                return (java.io.InputStream) ctor.newInstance(in);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static byte[] readLimited(java.io.InputStream in) throws java.io.IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            int allow = Math.min(n, TrafficRecord.MAX_BODY_CAPTURE_BYTES - out.size());
+            if (allow > 0) out.write(buf, 0, allow);
+            if (out.size() >= TrafficRecord.MAX_BODY_CAPTURE_BYTES) break;
+        }
+        return out.toByteArray();
     }
 
     private static Object invokeNoArg(Object target, String name) {
